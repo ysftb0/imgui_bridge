@@ -11,30 +11,25 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Java 21
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y unzip
-
-      - name: Extract ZIP automatically
+      - name: Extract project
         run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip
           ZIP=$(find . -maxdepth 2 -name 'ImGuiBridge-source.zip' | head -n 1)
-          if [ -z "$ZIP" ]; then
-            echo "ERROR: ImGuiBridge-source.zip not found"
-            exit 1
-          fi
+          test -n "$ZIP" || { echo "ZIP not found"; exit 1; }
           mkdir -p project
           unzip -o "$ZIP" -d project
-          echo "Extraction completed"
 
-      - name: Fix Minecraft 1.21.11 mouse API
+      - name: Patch source automatically
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -46,33 +41,22 @@ jobs:
           p = files[0]
           s = p.read_text()
 
-          old = "mouseClicked(double mouseX, double mouseY, int button)"
-          new = """mouseClicked(Click click, boolean doubled) {
-              double mouseX = click.x();
-              double mouseY = click.y();"""
-
-          if old in s:
-              s = s.replace(old, new, 1)
-          elif "mouseClicked(Click click, boolean doubled)" not in s:
-              raise SystemExit("Could not find the expected mouseClicked method")
-
-          if "import net.minecraft.client.gui.Click;" not in s:
-              s = s.replace(
-                  "package ysftb0.imguibridge;",
-                  "package ysftb0.imguibridge;\\n\\nimport net.minecraft.client.gui.Click;",
-                  1
-              )
+          s = s.replace(
+              "package ysftb0.imguibridge;\\n\\nimport net.minecraft.client.gui.Click;",
+              "package ysftb0.imguibridge;"
+          )
 
           s = s.replace(
-              "super.mouseClicked(mouseX, mouseY, button)",
-              "super.mouseClicked(click, doubled)"
+              "package ysftb0.imguibridge;",
+              "package ysftb0.imguibridge;\n\nimport net.minecraft.client.gui.Click;",
+              1
           )
 
           p.write_text(s)
-          print("Patched:", p)
+          print("Source repaired:", p)
           PY
 
-      - name: Build project
+      - name: Build
         run: gradle -p project/ImGuiBridge build
 
       - name: Upload JAR
