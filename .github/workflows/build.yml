@@ -11,51 +11,121 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Extract ZIP
+      - name: Install tools
         run: |
           sudo apt-get update
           sudo apt-get install -y unzip
+
+      - name: Extract ZIP automatically
+        run: |
           ZIP=$(find . -maxdepth 2 -name 'ImGuiBridge-source.zip' | head -n 1)
-          test -n "$ZIP" || exit 1
+
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: ImGuiBridge-source.zip not found"
+            exit 1
+          fi
+
           mkdir -p project
           unzip -o "$ZIP" -d project
 
-      - name: Fix BridgeScreen automatically
+          echo "Extraction completed"
+
+      - name: Repair BridgeScreen automatically
         run: |
           python3 - <<'PY'
           from pathlib import Path
 
           files = list(Path("project").rglob("BridgeScreen.java"))
+
           if not files:
               raise SystemExit("BridgeScreen.java not found")
 
           p = files[0]
           s = p.read_text()
 
-          old = "public boolean mouseClicked(double mouseX, double mouseY, int button)"
+          start = s.find("public boolean mouseClicked(")
 
-          new = """public boolean mouseClicked(Click click, boolean doubled) {
-                  double mouseX = click.x();
-                  double mouseY = click.y();"""
+          if start < 0:
+              raise SystemExit("mouseClicked method not found")
 
-          if old in s:
-              s = s.replace(old, new, 1)
-          elif "mouseClicked(Click click, boolean doubled)" not in s:
-              raise SystemExit("Old mouseClicked method not found")
+          brace = s.find("{", start)
 
-          s = s.replace(
-              "super.mouseClicked(mouseX, mouseY, button)",
-              "super.mouseClicked(click, doubled)"
-          )
+          if brace < 0:
+              raise SystemExit("Opening brace not found")
+
+          depth = 0
+          end = -1
+
+          for i in range(brace, len(s)):
+              if s[i] == "{":
+                  depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      end = i + 1
+                      break
+
+          if end < 0:
+              raise SystemExit("Closing brace not found")
+
+          replacement = """public boolean mouseClicked(Click click, boolean doubled) {
+              double mouseX = click.x();
+              double mouseY = click.y();
+
+              int panelW = Math.min(520, this.width - 24);
+              int panelH = Math.min(330, this.height - 24);
+              int x = (this.width - panelW) / 2;
+              int y = (this.height - panelH) / 2;
+
+              if (mouseX >= x + panelW - 30 && mouseY >= y && mouseY <= y + 34) {
+                  close();
+                  return true;
+              }
+
+              String[] categories = {"Combat", "Visual", "Movement", "Misc"};
+
+              for (int i = 0; i < categories.length; i++) {
+                  int cy = y + 56 + i * 30;
+
+                  if (mouseX >= x + 16 && mouseX <= x + 106
+                          && mouseY >= cy - 5 && mouseY <= cy + 19) {
+                      selectedCategory = categories[i];
+                      scroll = 0;
+                      return true;
+                  }
+              }
+
+              int contentX = x + 134;
+              int rowY = y + 135;
+              int shown = 0;
+
+              for (BridgeModule module : modules) {
+                  if (!module.category.equals(selectedCategory)) continue;
+
+                  int yy = rowY + shown * 42 - scroll;
+
+                  if (mouseX >= contentX && mouseX <= x + panelW - 14
+                          && mouseY >= yy && mouseY <= yy + 34) {
+                      module.enabled = !module.enabled;
+                      return true;
+                  }
+
+                  shown++;
+              }
+
+              return super.mouseClicked(click, doubled);
+          }"""
+
+          s = s[:start] + replacement + s[end:]
 
           if "import net.minecraft.client.gui.Click;" not in s:
               s = s.replace(
@@ -65,10 +135,16 @@ jobs:
               )
 
           p.write_text(s)
-          print("Successfully patched:", p)
+
+          print("BridgeScreen repaired successfully")
+          print("File:", p)
           PY
 
-      - name: Build
+      - name: Verify source
+        run: |
+          grep -n "mouseClicked" project/ImGuiBridge/src/main/java/ysftb0/imguibridge/BridgeScreen.java
+
+      - name: Build project
         run: gradle -p project/ImGuiBridge build
 
       - name: Upload JAR
